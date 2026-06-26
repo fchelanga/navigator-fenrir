@@ -1,0 +1,149 @@
+﻿{%- let section = "# =============================================================================\n#" -%}
+{%- let not_configured = "# -- not configured --" -%}
+
+# shellcheck shell=sh
+
+{{ section }}
+# Utility functions for navigator.
+#
+
+# pwd based on the value of _NAV_RESOLVE_SYMLINKS.
+{%- decl pwd -%}
+{%- if resolve_symlinks -%}
+{%- let pwd = "\\command pwd -P" -%}
+{%- else -%}
+{%- let pwd = "\\command pwd -L" -%}
+{%- endif -%}
+{%- if cfg!(windows) %}
+if \command -v cygpath >/dev/null
+then
+  __navigator_pwd() {
+    \command cygpath -w "$({{ pwd }})"
+  }
+else
+  __navigator_pwd() {
+    {{ pwd }}
+  }
+fi
+{%- else %}
+__navigator_pwd() {
+    {{ pwd }}
+}
+{%- endif %}
+
+# cd + custom logic based on the value of _NAV_ECHO.
+__navigator_cd() {
+    # shellcheck disable=SC2164
+    \command cd "$@" {%- if echo %} && __navigator_pwd {%- endif %}
+}
+
+{{ section }}
+# Hook configuration for navigator.
+#
+
+{% match hook %}
+{%- when InitHook::None -%}
+{{ not_configured }}
+
+{%- when InitHook::Prompt -%}
+# Hook to add new entries to the database.
+__navigator_hook() {
+    \command navigator add -- "$(__navigator_pwd || \command true)"
+}
+
+# Initialize hook.
+if [ "${PS1:=}" = "${PS1#*\$(__navigator_hook)}" ]; then
+    PS1="${PS1}\$(__navigator_hook)"
+fi
+
+# Report common issues.
+__navigator_doctor() {
+{%- if hook != InitHook::Prompt %}
+    return 0
+{%- else %}
+    [ "${_NAV_DOCTOR:-1}" -eq 0 ] && return 0
+    case "${PS1:-}" in
+    *__navigator_hook*) return 0 ;;
+    *) ;;
+    esac
+
+    _NAV_DOCTOR=0
+    \command printf '%s\n' \
+        'navigator: detected a possible configuration issue.' \
+        'Please ensure that navigator is initialized right at the end of your shell configuration file.' \
+        '' \
+        'If the issue persists, consider filing an issue at:' \
+        'https://github.com/kchepsoo/navigator/issues' \
+        '' \
+        'Disable this message by setting _NAV_DOCTOR=0.' \
+        '' >&2
+{%- endif %}
+}
+
+{%- when InitHook::Pwd -%}
+\command printf "%s\n%s\n" \
+    "navigator: PWD hooks are not supported on POSIX shells." \
+    "        Use 'navigator init posix --hook prompt' instead."
+
+{%- endmatch %}
+
+{{ section }}
+# When using navigator with --no-cmd, alias these internal functions as desired.
+#
+
+# Jump to a directory using only keywords.
+__navigator_z() {
+    __navigator_doctor
+
+    if [ "$#" -eq 0 ]; then
+        __navigator_cd ~
+    elif [ "$#" -eq 1 ] && [ "$1" = '-' ]; then
+        if [ -n "${OLDPWD}" ]; then
+            __navigator_cd "${OLDPWD}"
+        else
+            # shellcheck disable=SC2016
+            \command printf 'navigator: $OLDPWD is not set'
+            return 1
+        fi
+    elif [ "$#" -eq 1 ] && [ -d "$1" ]; then
+        __navigator_cd "$1"
+    else
+        __navigator_result="$(\command navigator query --exclude "$(__navigator_pwd || \command true)" -- "$@")" &&
+            __navigator_cd "${__navigator_result}"
+    fi
+}
+
+# Jump to a directory using interactive search.
+__navigator_zi() {
+    __navigator_doctor
+    __navigator_result="$(\command navigator query --interactive -- "$@")" && __navigator_cd "${__navigator_result}"
+}
+
+{{ section }}
+# Commands for navigator. Disable these using --no-cmd.
+#
+
+{%- match cmd %}
+{%- when Some with (cmd) %}
+
+\command unalias {{cmd}} >/dev/null 2>&1 || \true
+{{cmd}}() {
+    __navigator_z "$@"
+}
+
+\command unalias {{cmd}}i >/dev/null 2>&1 || \true
+{{cmd}}i() {
+    __navigator_zi "$@"
+}
+
+{%- when None %}
+
+{{ not_configured }}
+
+{%- endmatch %}
+
+{{ section }}
+# To initialize navigator, add this to your configuration:
+#
+# eval "$(navigator init posix --hook prompt)"
+

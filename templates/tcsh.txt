@@ -1,0 +1,75 @@
+﻿{%- let section = "# =============================================================================\n#" -%}
+{%- let not_configured = "# -- not configured --" -%}
+
+{%- decl pwd_cmd -%}
+{%- if resolve_symlinks -%}
+{%- let pwd_cmd = "pwd -P" -%}
+{%- else -%}
+{%- let pwd_cmd = "pwd -L" -%}
+{%- endif -%}
+
+{{ section }}
+# Hook configuration for navigator.
+#
+{%- if hook != InitHook::None %}
+
+# Hook to add new entries to the database.
+{%- if hook == InitHook::Prompt %}
+alias __navigator_hook 'navigator add -- "`{{ pwd_cmd }}`"'
+
+{%- else if hook == InitHook::Pwd %}
+set __navigator_pwd_old = `{{ pwd_cmd }}`
+alias __navigator_hook 'set __navigator_pwd_tmp = "`{{ pwd_cmd }}`"; test "$__navigator_pwd_tmp" != "$__navigator_pwd_old" && navigator add -- "$__navigator_pwd_tmp"; set __navigator_pwd_old = "$__navigator_pwd_tmp"'
+{%- endif %}
+
+# Initialize hook.
+alias precmd ';__navigator_hook'
+
+{%- endif %}
+
+{{ section }}
+# When using navigator with --no-cmd, alias these internal functions as desired.
+#
+
+# Jump to a directory using only keywords.
+alias __navigator_z 'set __navigator_args = (\!*)\
+if ("$#__navigator_args" == 0) then\
+    cd ~\
+else\
+    if ("$#__navigator_args" == 1 && "$__navigator_args[1]" == "-") then\
+        cd -\
+    else if ("$#__navigator_args" == 1 && -d "$__navigator_args[1]") then\
+        cd "$__navigator_args[1]"\
+    else\
+        set __navigator_pwd = `{{ pwd_cmd }}`\
+        set __navigator_result = "`navigator query --exclude '"'"'$__navigator_pwd'"'"' -- $__navigator_args`" && cd "$__navigator_result"\
+    endif\
+endif'
+
+# Jump to a directory using interactive search.
+alias __navigator_zi 'set __navigator_args = (\!*)\
+set __navigator_pwd = `{{ pwd_cmd }}`\
+set __navigator_result = "`navigator query --exclude '"'"'$__navigator_pwd'"'"' --interactive -- $__navigator_args`" && cd "$__navigator_result"'
+
+{{ section }}
+# Commands for navigator. Disable these using --no-cmd.
+#
+
+{%- match cmd %}
+{%- when Some with (cmd) %}
+
+alias {{cmd}} __navigator_z
+alias {{cmd}}i __navigator_zi
+
+{%- when None %}
+
+{{ not_configured }}
+
+{%- endmatch %}
+
+{{ section }}
+# To initialize navigator, add this to your shell configuration file (usually ~/.tcshrc):
+#
+#     navigator init tcsh > ~/.navigator.tcsh
+#     source ~/.navigator.tcsh
+

@@ -1,0 +1,142 @@
+﻿{%- let section = "# =============================================================================\n#" -%}
+{%- let not_configured = "# -- not configured --" -%}
+
+{{ section }}
+# Utility functions for navigator.
+#
+
+# pwd based on the value of _NAV_RESOLVE_SYMLINKS.
+function __navigator_pwd
+{%- decl pwd -%}
+{%- if resolve_symlinks -%}
+{%- let pwd = "builtin pwd -P" -%}
+{%- else -%}
+{%- let pwd = "builtin pwd -L" -%}
+{%- endif -%}
+{%- if cfg!(windows) %}
+    command cygpath -w ({{ pwd }})
+{%- else %}
+    {{ pwd }}
+{%- endif %}
+end
+
+# A copy of fish's internal cd function. This makes it possible to use
+# `alias cd=z` without causing an infinite loop.
+if ! builtin functions --query __navigator_cd_internal
+    if status list-files functions/cd.fish &>/dev/null
+        status get-file functions/cd.fish | string replace --regex -- '^function cd\s' 'function __navigator_cd_internal ' | source
+    else
+        string replace --regex -- '^function cd\s' 'function __navigator_cd_internal ' <$__fish_data_dir/functions/cd.fish | source
+    end
+end
+
+# cd + custom logic based on the value of _NAV_ECHO.
+function __navigator_cd
+    if set -q __navigator_loop
+        builtin echo "navigator: infinite loop detected"
+        builtin echo "Avoid aliasing `cd` to `z` directly, use `navigator init --cmd=cd fish` instead"
+        return 1
+    end
+
+{%- if cfg!(windows) %}
+    __navigator_loop=1 __navigator_cd_internal (cygpath -u $argv)
+{%- else %}
+    __navigator_loop=1 __navigator_cd_internal $argv
+{%- endif %}
+{%- if echo %}
+    and __navigator_pwd
+{%- endif %}
+end
+
+{{ section }}
+# Hook configuration for navigator.
+#
+
+{% if hook == InitHook::None -%}
+{{ not_configured }}
+
+{%- else -%}
+# Initialize hook to add new entries to the database.
+{%- if hook == InitHook::Prompt %}
+function __navigator_hook --on-event fish_prompt
+{%- else if hook == InitHook::Pwd %}
+function __navigator_hook --on-variable PWD
+{%- endif %}
+    test -z "$fish_private_mode"
+    and command navigator add -- (__navigator_pwd)
+end
+
+{%- endif %}
+
+{{ section }}
+# When using navigator with --no-cmd, alias these internal functions as desired.
+#
+
+# Jump to a directory using only keywords.
+function __navigator_z
+    set -l argc (builtin count $argv)
+    if test $argc -eq 0
+        __navigator_cd $HOME
+    else if test "$argv" = -
+        __navigator_cd -
+    else if test $argc -eq 1 -a -d $argv[1]
+        __navigator_cd $argv[1]
+    else if test $argc -eq 2 -a $argv[1] = --
+        __navigator_cd -- $argv[2]
+    else
+        set -l result (command navigator query --exclude (__navigator_pwd) -- $argv)
+        and __navigator_cd $result
+    end
+end
+
+# Completions.
+function __navigator_z_complete
+    set -l tokens (builtin commandline --current-process --tokenize)
+    set -l curr_tokens (builtin commandline --cut-at-cursor --current-process --tokenize)
+
+    if test (builtin count $tokens) -le 2 -a (builtin count $curr_tokens) -eq 1
+        # If there are < 2 arguments, use `cd` completions.
+        complete --do-complete "'' "(builtin commandline --cut-at-cursor --current-token) | string match --regex -- '.*/$'
+    else if test (builtin count $tokens) -eq (builtin count $curr_tokens)
+        # If the last argument is empty, use interactive selection.
+        set -l query $tokens[2..-1]
+        set -l result (command navigator query --exclude (__navigator_pwd) --interactive -- $query)
+        and __navigator_cd $result
+        and builtin commandline --function cancel-commandline repaint
+    end
+end
+complete --command __navigator_z --no-files --arguments '(__navigator_z_complete)'
+
+# Jump to a directory using interactive search.
+function __navigator_zi
+    set -l result (command navigator query --interactive -- $argv)
+    and __navigator_cd $result
+end
+
+{{ section }}
+# Commands for navigator. Disable these using --no-cmd.
+#
+
+{%- match cmd %}
+{%- when Some with (cmd) %}
+
+abbr --erase {{cmd}} &>/dev/null
+complete --erase --command {{cmd}}
+alias {{cmd}}=__navigator_z
+
+abbr --erase {{cmd}}i &>/dev/null
+complete --erase --command {{cmd}}i
+alias {{cmd}}i=__navigator_zi
+
+{%- when None %}
+
+{{ not_configured }}
+
+{%- endmatch %}
+
+{{ section }}
+# To initialize navigator, add this to your configuration (usually
+# ~/.config/fish/config.fish):
+#
+#   navigator init fish | source
+

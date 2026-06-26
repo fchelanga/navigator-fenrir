@@ -1,0 +1,210 @@
+﻿{%- let section = "# =============================================================================\n#" -%}
+{%- let not_configured = "# -- not configured --" -%}
+
+# shellcheck shell=bash
+
+{{ section }}
+# Utility functions for navigator.
+#
+
+# pwd based on the value of _NAV_RESOLVE_SYMLINKS.
+function __navigator_pwd() {
+{%- decl pwd -%}
+{%- if resolve_symlinks -%}
+{%- let pwd = "\\builtin pwd -P" -%}
+{%- else -%}
+{%- let pwd = "\\builtin pwd -L" -%}
+{%- endif -%}
+{%- if cfg!(windows) %}
+    \command cygpath -w "{{ pwd }}"
+{%- else %}
+    {{ pwd }}
+{%- endif %}
+}
+
+# cd + custom logic based on the value of _NAV_ECHO.
+function __navigator_cd() {
+    # shellcheck disable=SC2164
+    \builtin cd -- "$@" {%- if echo %} && __navigator_pwd {%- endif %}
+}
+
+{{ section }}
+# Hook configuration for navigator.
+#
+{%- if hook != InitHook::None %}
+
+# Hook to add new entries to the database.
+{%- if hook == InitHook::Prompt %}
+function __navigator_hook() {
+    \builtin local -r retval="$?"
+    # shellcheck disable=SC2312
+    \command navigator add -- "$(__navigator_pwd)"
+    return "${retval}"
+}
+
+{%- else if hook == InitHook::Pwd %}
+__navigator_oldpwd="$(__navigator_pwd)"
+
+function __navigator_hook() {
+    \builtin local -r retval="$?"
+    \builtin local pwd_tmp
+    pwd_tmp="$(__navigator_pwd)"
+    if [[ ${__navigator_oldpwd} != "${pwd_tmp}" ]]; then
+        __navigator_oldpwd="${pwd_tmp}"
+        \command navigator add -- "${__navigator_oldpwd}"
+    fi
+    return "${retval}"
+}
+{%- endif %}
+
+# Initialize hook.
+if [[ ${PROMPT_COMMAND:=} != *'__navigator_hook'* ]]; then
+    if [[ "$(declare -p PROMPT_COMMAND 2>&1)" == "declare -a"* ]]; then
+        PROMPT_COMMAND=("${PROMPT_COMMAND[@]}" __navigator_hook)
+    else
+        # shellcheck disable=SC2128,SC2178
+        PROMPT_COMMAND="${PROMPT_COMMAND%"${PROMPT_COMMAND##*[![:space:];]}"}"
+        # shellcheck disable=SC2128,SC2178
+        PROMPT_COMMAND="${PROMPT_COMMAND:+${PROMPT_COMMAND};}__navigator_hook"
+    fi
+fi
+
+{%- endif %}
+
+# Report common issues.
+function __navigator_doctor() {
+{%- if hook == InitHook::None %}
+    return 0
+
+{%- else %}
+    [[ ${_NAV_DOCTOR:-1} -eq 0 ]] && return 0
+    # shellcheck disable=SC2199
+    [[ ${PROMPT_COMMAND[@]:-} == *'__navigator_hook'* ]] && return 0
+    # shellcheck disable=SC2199
+    [[ ${__vsc_original_prompt_command[@]:-} == *'__navigator_hook'* ]] && return 0
+
+    _NAV_DOCTOR=0
+    \builtin printf '%s\n' \
+        'navigator: detected a possible configuration issue.' \
+        'Please ensure that navigator is initialized right at the end of your shell configuration file (usually ~/.bashrc).' \
+        '' \
+        'If the issue persists, consider filing an issue at:' \
+        'https://github.com/kchepsoo/navigator/issues' \
+        '' \
+        'Disable this message by setting _NAV_DOCTOR=0.' \
+        '' >&2
+{%- endif %}
+}
+
+{{ section }}
+# When using navigator with --no-cmd, alias these internal functions as desired.
+#
+
+__navigator_z_prefix='z#'
+
+# Jump to a directory using only keywords.
+function __navigator_z() {
+    __navigator_doctor
+
+    # shellcheck disable=SC2199
+    if [[ $# -eq 0 ]]; then
+        __navigator_cd ~
+    elif [[ $# -eq 1 && $1 == '-' ]]; then
+        __navigator_cd "${OLDPWD}"
+    elif [[ $# -eq 1 && -d $1 ]]; then
+        __navigator_cd "$1"
+    elif [[ $# -eq 2 && $1 == '--' ]]; then
+        __navigator_cd "$2"
+    elif [[ ${@: -1} == "${__navigator_z_prefix}"?* ]]; then
+        # shellcheck disable=SC2124
+        \builtin local result="${@: -1}"
+        __navigator_cd "{{ "${result:${#__navigator_z_prefix}}" }}"
+    else
+        \builtin local result
+        # shellcheck disable=SC2312
+        result="$(\command navigator query --exclude "$(__navigator_pwd)" -- "$@")" &&
+            __navigator_cd "${result}"
+    fi
+}
+
+# Jump to a directory using interactive search.
+function __navigator_zi() {
+    __navigator_doctor
+    \builtin local result
+    result="$(\command navigator query --interactive -- "$@")" && __navigator_cd "${result}"
+}
+
+{{ section }}
+# Commands for navigator. Disable these using --no-cmd.
+#
+
+{%- match cmd %}
+{%- when Some with (cmd) %}
+
+\builtin unalias {{cmd}} &>/dev/null || \builtin true
+function {{cmd}}() {
+    __navigator_z "$@"
+}
+
+\builtin unalias {{cmd}}i &>/dev/null || \builtin true
+function {{cmd}}i() {
+    __navigator_zi "$@"
+}
+
+# Load completions.
+# - Bash 4.4+ is required to use `@Q`.
+# - Completions require line editing. Since Bash supports only two modes of
+#   line editing (`vim` and `emacs`), we check if either them is enabled.
+# - Completions don't work on `dumb` terminals.
+if [[ ${BASH_VERSINFO[0]:-0} -eq 4 && ${BASH_VERSINFO[1]:-0} -ge 4 || ${BASH_VERSINFO[0]:-0} -ge 5 ]] &&
+    [[ :"${SHELLOPTS}": =~ :(vi|emacs): && ${TERM} != 'dumb' ]]; then
+
+    function __navigator_z_complete_helper() {
+        READLINE_LINE="{{ cmd }} ${__navigator_result@Q}"
+        READLINE_POINT={{ "${#READLINE_LINE}" }}
+        bind '"\e[0n": accept-line'
+        \builtin printf '\e[5n' >/dev/tty
+    }
+
+    function __navigator_z_complete() {
+        # Only show completions when the cursor is at the end of the line.
+        [[ {{ "${#COMP_WORDS[@]}" }} -eq $((COMP_CWORD + 1)) ]] || return
+
+        # If there is only one argument, use `cd` completions.
+        if [[ {{ "${#COMP_WORDS[@]}" }} -eq 2 ]]; then
+            \builtin mapfile -t COMPREPLY < <(
+                \builtin compgen -A directory -- "${COMP_WORDS[-1]}" || \builtin true
+            )
+        # If there is a space after the last word, use interactive selection.
+        elif [[ -z ${COMP_WORDS[-1]} ]]; then
+            # shellcheck disable=SC2312
+            __navigator_result="$(\command navigator query --exclude "$(__navigator_pwd)" --interactive -- "{{ "${COMP_WORDS[@]:1:${#COMP_WORDS[@]}-2}" }}")" && {
+                # In case the terminal does not respond to \e[5n or another
+                # mechanism steals the response, it is still worth completing
+                # the directory in the command line.
+                COMPREPLY=("${__navigator_z_prefix}${__navigator_result}/")
+
+                # Note: We here call "bind" without prefixing "\builtin" to be
+                # compatible with frameworks like ble.sh, which emulates Bash's
+                # builtin "bind".
+                bind -x '"\e[0n": __navigator_z_complete_helper'
+                \builtin printf '\e[5n' >/dev/tty
+            }
+        fi
+    }
+
+    \builtin complete -F __navigator_z_complete -o filenames -- {{cmd}}
+    \builtin complete -r {{cmd}}i &>/dev/null || \builtin true
+fi
+
+{%- when None %}
+
+{{ not_configured }}
+
+{%- endmatch %}
+
+{{ section }}
+# To initialize navigator, add this to your shell configuration file (usually ~/.bashrc):
+#
+# eval "$(navigator init bash)"
+

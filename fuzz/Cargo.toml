@@ -1,0 +1,19 @@
+[package]
+name = "navigator-fuzz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+navigator = { path = ".." }
+
+[[bin]]
+name = "import_parser_fuzzer"
+path = "fuzz_targets/import_parser_fuzzer.rs"
+test = false
+doc = false
+bench = false

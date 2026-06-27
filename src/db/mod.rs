@@ -1,6 +1,7 @@
 ﻿mod dir;
 mod stream;
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -229,6 +230,55 @@ impl Database {
         };
 
         Ok(dirs)
+    }
+}
+
+#[cfg(any(fuzzing, test, debug_assertions))]
+pub fn fuzz_db_bytes(data: &[u8]) {
+    // Exercise bincode parsing on arbitrary bytes.
+    let _ = Database::deserialize(data);
+
+    if let Ok(dirs) = Database::deserialize(data) {
+        let dirs: Vec<Dir<'static>> = dirs
+            .into_iter()
+            .map(|dir| Dir {
+                path: Cow::Owned(dir.path.into_owned()),
+                rank: dir.rank,
+                last_accessed: dir.last_accessed,
+            })
+            .collect();
+        let mut db = Database::new(PathBuf::from("<fuzz-db>"), Vec::new(), move |_| dirs, false);
+        let now = 1_800_000_000;
+
+        let mut options = StreamOptions::new(now).with_exists(false).with_resolve_symlinks(false);
+        if let Ok(text) = std::str::from_utf8(data) {
+            let keywords: Vec<String> = text
+                .lines()
+                .take(8)
+                .map(|line| line.trim())
+                .filter(|line| !line.is_empty())
+                .map(|line| line.chars().take(64).collect::<String>())
+                .collect();
+            options = options.with_keywords(keywords.iter());
+
+            if let Some(base_dir) = text.lines().find(|line| !line.trim().is_empty()) {
+                options = options.with_base_dir(Some(base_dir.trim().to_string()));
+            }
+        }
+
+        let mut stream = Stream::new(&mut db, options);
+        for _ in 0..64 {
+            if stream.next().is_none() {
+                break;
+            }
+        }
+    }
+
+    // Exercise path canonicalization-like logic with arbitrary UTF-8 inputs.
+    if let Ok(text) = std::str::from_utf8(data) {
+        for line in text.lines().take(32) {
+            let _ = crate::util::resolve_path(line);
+        }
     }
 }
 

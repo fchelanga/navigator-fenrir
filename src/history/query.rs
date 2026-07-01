@@ -415,7 +415,7 @@ pub fn classify_token(token: &str) -> QueryTokenKind {
 fn apply_depth_constraint(token: &str, min_depth: &mut Option<usize>, max_depth: &mut Option<usize>) {
     if let Some(value) = token.strip_prefix("depth>") {
         if let Ok(value) = value.parse::<usize>() {
-            *min_depth = Some(value + 1);
+            *min_depth = Some(value.saturating_add(1));
         }
     } else if let Some(value) = token.strip_prefix("depth<") {
         if let Ok(value) = value.parse::<usize>() {
@@ -512,6 +512,13 @@ mod tests {
         let plan = QueryPlan::parse("project -target ext:rs depth>2 rank>10");
         assert!(plan.has_constraints());
         assert_eq!(plan.required_extension.as_deref(), Some("rs"));
+    }
+
+    #[test]
+    fn depth_constraint_does_not_overflow() {
+        // `depth>` values at usize::MAX must not overflow when adding 1.
+        let plan = QueryPlan::parse(&format!("depth>{}", usize::MAX));
+        assert_eq!(plan.min_depth, Some(usize::MAX));
     }
 
     #[test]

@@ -1,13 +1,7 @@
-﻿use std::cmp::Ordering;
+use std::cmp::Ordering;
 
 use crate::history::normalizer::path_similarity;
-use crate::history::record::{
-    HistoryRecord,
-    PathKind,
-    RecordOrigin,
-    TimestampValue,
-    path_depth,
-};
+use crate::history::record::{HistoryRecord, PathKind, RecordOrigin, TimestampValue, path_depth};
 use crate::history::validator::validation_score_for_record;
 
 #[derive(Clone, Copy, Debug)]
@@ -55,7 +49,12 @@ impl ScoreWeights {
     }
 
     pub fn normalize(self) -> Self {
-        let total = self.rank + self.recency + self.depth + self.validation + self.origin + self.path_quality;
+        let total = self.rank
+            + self.recency
+            + self.depth
+            + self.validation
+            + self.origin
+            + self.path_quality;
 
         if total <= 0.0 {
             return Self::balanced();
@@ -129,8 +128,7 @@ impl HistoryScorer {
         let origin = origin_score(record.origin);
         let quality = path_quality_score(record);
 
-        let final_score =
-            rank * self.weights.rank
+        let final_score = rank * self.weights.rank
             + recency * self.weights.recency
             + depth * self.weights.depth
             + validation * self.weights.validation
@@ -157,7 +155,11 @@ impl HistoryScorer {
         });
     }
 
-    pub fn top_n(&self, records: &[HistoryRecord<'static>], n: usize) -> Vec<HistoryRecord<'static>> {
+    pub fn top_n(
+        &self,
+        records: &[HistoryRecord<'static>],
+        n: usize,
+    ) -> Vec<HistoryRecord<'static>> {
         let mut out = records.to_vec();
         self.sort_records(&mut out);
         out.truncate(n);
@@ -298,21 +300,27 @@ pub fn fuzzy_subsequence_score(candidate: &str, query: &str) -> f64 {
     let mut score = 0.0;
     let mut query_chars = query.chars();
     let mut current = query_chars.next();
+    let mut matched_all = false;
 
     for c in candidate.chars() {
         if Some(c) == current {
             score += 1.0;
             current = query_chars.next();
             if current.is_none() {
+                matched_all = true;
                 break;
             }
         }
     }
 
-    score / query.chars().count() as f64
+    if matched_all { score / query.chars().count() as f64 } else { 0.0 }
 }
 
-pub fn combined_record_score(record: &HistoryRecord<'_>, now: TimestampValue, query: Option<&str>) -> f64 {
+pub fn combined_record_score(
+    record: &HistoryRecord<'_>,
+    now: TimestampValue,
+    query: Option<&str>,
+) -> f64 {
     let scorer = HistoryScorer::balanced(now);
 
     match query {
@@ -357,11 +365,7 @@ pub fn rank_records(records: &[HistoryRecord<'static>], now: TimestampValue) -> 
         .cloned()
         .map(|record| {
             let breakdown = scorer.breakdown(&record);
-            RankedRecord {
-                score: breakdown.final_score,
-                breakdown,
-                record,
-            }
+            RankedRecord { score: breakdown.final_score, breakdown, record }
         })
         .collect();
 
@@ -387,6 +391,12 @@ mod tests {
     }
 
     #[test]
+    fn fuzzy_score_requires_full_subsequence() {
+        assert_eq!(fuzzy_subsequence_score("/tmp/cache", "project"), 0.0);
+        assert!(fuzzy_subsequence_score("/home/me/project", "prj") > 0.0);
+    }
+
+    #[test]
     fn ranks_records() {
         let records = vec![
             HistoryRecord::new("/tmp/a", 1.0, 1, RecordOrigin::Z).into_owned(),
@@ -396,5 +406,3 @@ mod tests {
         assert_eq!(ranked.len(), 2);
     }
 }
-
-

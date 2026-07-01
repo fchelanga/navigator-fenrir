@@ -240,7 +240,7 @@ pub fn parse_simple_filter(spec: &str, now: TimestampValue) -> Option<FilterRule
     }
 
     if let Some(value) = lower.strip_prefix("depth>") {
-        return value.parse::<usize>().ok().map(|value| FilterRule::MinDepth(value + 1));
+        return value.parse::<usize>().ok().map(|value| FilterRule::MinDepth(value.saturating_add(1)));
     }
 
     if let Some(value) = lower.strip_prefix("depth<") {
@@ -356,6 +356,17 @@ mod tests {
     fn parses_filter() {
         let plan = parse_filter_plan("rank>5 origin:manual absolute", 10);
         assert_eq!(plan.rules.len(), 3);
+    }
+
+    #[test]
+    fn depth_filter_at_usize_max_does_not_overflow() {
+        let spec = format!("depth>{}", usize::MAX);
+        let plan = parse_filter_plan(&spec, 10);
+        assert_eq!(plan.rules.len(), 1);
+        match plan.rules[0] {
+            FilterRule::MinDepth(depth) => assert_eq!(depth, usize::MAX),
+            ref other => panic!("unexpected rule: {other:?}"),
+        }
     }
 }
 
